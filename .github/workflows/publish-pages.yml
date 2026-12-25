@@ -1,4 +1,4 @@
-name: Publish TSC-FM research pages
+name: Redirect legacy Pages links to TSC-FM
 on:
   push:
     branches: [main]
@@ -18,119 +18,36 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Prepare canonical URLs and verify the static export
+      - name: Generate page-specific redirects
         run: |
           node --input-type=module - . "$RUNNER_TEMP/website" <<'NODE'
-          // Prepare a separate, deployable tree from a clean TSC-FM GitHub Pages export.
-          // Run with Node 20+ using a new destination directory.
-          import {readFileSync,writeFileSync,existsSync, mkdirSync, readdirSync, copyFileSync, lstatSync} from 'node:fs';
-          import {join,resolve,dirname} from 'node:path';
+          import {readFileSync, writeFileSync, mkdirSync, cpSync, readdirSync} from 'node:fs';
+          import {join,dirname} from 'node:path';
           import assert from 'node:assert/strict';
-          const [input,output] = process.argv.slice(2);
-          assert(input && output, 'Usage: node prepare-pages.mjs <static-export> <new-output>');
-          const src=resolve(input),dest=resolve(output);
-          assert(!existsSync(dest),'Choose a new output directory. Existing files will not be overwritten.');
-          const old='https://tsc-fm.dmirlab.com', submit=old+'/submit';
-          const prefix='/tsc-fm-benchmark-public', base='https://juntaofang2000.github.io'+prefix;
-
-          const read=(dir,name)=>readFileSync(join(dir,name),'utf8').replaceAll('\r\n','\n');
-          const oldMap=read(src,'sitemap.xml');
-          const paths=[...oldMap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(([,url])=>{
-            assert.equal(new URL(url).origin,old);return new URL(url).pathname;
-          });
-          assert(paths.includes('/') && paths.includes('/submit') && paths.includes('/leaderboard'));
-          const pages=paths.filter(p=>p!='/submit');
-          assert.equal(new Set(pages).size,pages.length);
-          const canonical=p=>base+(p==='/'?'/':p+'/');
-          const index=p=>(p==='/'?'':p.slice(1)+'/')+'index.html';
-          const manifest=JSON.parse(read(src,'release.json'));
-          assert.equal(manifest.primaryUrl,old);
-          assert(existsSync(join(src,'_next/static/chunks')),'The export is missing its JS bundles');
-          const files=readdirSync(src,{recursive:true}).map(p=>p.replaceAll('\\','/')).filter(p=>!/^\.(?:git|github)(?:\/|$)/.test(p)).filter(p=>{
-            const st=lstatSync(join(src,p));assert(!st.isSymbolicLink(),p);return st.isFile()
-          });
-          for(const f of files){
-            assert(/^(?:_next\/static\/|(?:_not-found|404|benchmarks|capability-map|evaluation|leaderboard|methods|social|submissions|submit)\/|[^/]+$)/.test(f),f);
-            assert(!/(^|\/)\.(?!nojekyll$)|\.(?:env|map|ts|tsx|csv|zip|py)$/i.test(f),f);
+          const [input,dest]=process.argv.slice(2);
+          const base='https://tsc-fm.github.io';
+          const paths=[...readFileSync('sitemap.xml','utf8').matchAll(/<loc>(.*?)<\/loc>/g)].map(m=>new URL(m[1]).pathname);
+          assert(paths.includes('/')&&paths.includes('/submit')&&paths.includes('/leaderboard'));
+          function redirect(path,target){
+            assert(/^\/[a-z0-9\/-]*$/.test(path));
+            const file=join(dest,path,'index.html');
+            mkdirSync(dirname(file),{recursive:true});
+            writeFileSync(file,'<!doctype html><html lang="en"><head><meta charset="utf-8"><title>TSC-FM Benchmark</title><link rel="canonical" href="'+target+'"><meta http-equiv="refresh" content="0;url='+target+'"></head><body><a href="'+target+'">Continue to TSC-FM</a></body></html>');
           }
-          function urls(text){
-            return text.replace(/https:\/\/tsc-fm\.dmirlab\.com(\/[a-zA-Z0-9_/-]*(?:\.[a-zA-Z0-9]+)?)?/g,(_,path='/')=>{
-              if(path==='/submit')return submit;
-              if(path.startsWith('/social/')||path==='/sitemap.xml')return base+path;
-              assert(pages.includes(path),'Unexpected URL path '+path);
-              return canonical(path);
-            }).replaceAll('href="'+prefix+'/submit/"','href="'+submit+'"')
-              .replaceAll('"href":"/submit"','"href":"'+submit+'"');
+          for(const path of paths){
+            redirect(path,path==='/submit'?'https://tsc-fm.dmirlab.com/submit':base+path+(path==='/'?'':'/'));
           }
-          // React Flight uses byte-counted T frames for large strings. Re-encode those
-          // lengths, including the JSON-LD blocks, before re-embedding the stream.
-          function flight(s){
-            const frames=/([\da-f]+:T)([\da-f]+),/g;
-            let result='',last=0;
-            for(let m;(m=frames.exec(s));){
-              const n=parseInt(m[2],16);
-              const data=Buffer.from(s.slice(frames.lastIndex)).subarray(0,n).toString();
-              assert.equal(Buffer.byteLength(data),n);assert(!data.includes('\uFFFD'));
-              const value=urls(data);
-              result+=urls(s.slice(last,m.index))+m[1]+Buffer.byteLength(value).toString(16)+','+value;
-              last=frames.lastIndex+=data.length;
-            }
-            return result+urls(s.slice(last));
+          for(const item of readdirSync('methods',{withFileTypes:true})){
+            if(!item.isDirectory()||item.name.startsWith('__next.')||paths.includes('/methods/'+item.name))continue;
+            const url=readFileSync(join('methods',item.name,'index.html'),'utf8').match(/content="0;url=https:\/\/tsc-fm\.dmirlab\.com(\/methods\/[a-z0-9-]+)"/)?.[1];
+            assert(paths.includes(url),item.name);
+            redirect('/methods/'+item.name,base+url+'/');
           }
-          const streamTag=/<script>self\.__next_f\.push\((\[1,.*?\])\)<\/script>/gs;
-          const stream=h=>[...h.matchAll(streamTag)].map(m=>JSON.parse(m[1])[1]).join('');
-          function html(s){
-            const payload=stream(s);
-            if(!payload)return urls(s);
-            const converted=JSON.stringify([1,flight(payload)]).replaceAll('<','\\u003c').replaceAll('>','\\u003e').replaceAll('&','\\u0026');
-            // Keep the initialization tag and emit one complete payload at the first chunk.
-            let first=true;
-            const shell=s.replace(streamTag,()=>{if(!first)return '';first=false;return '<!--PAGES_FLIGHT-->'});
-            return urls(shell).replace('<!--PAGES_FLIGHT-->',()=>'<script>self.__next_f.push('+converted+')</script>');
-          }
-          const redirect='<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Submit a model | TSC-FM</title><link rel="canonical" href="'+submit+'"><meta http-equiv="refresh" content="0;url='+submit+'"></head><body><a href="'+submit+'">Continue to model submission</a></body></html>';
-          let navCount=0;
-          for(const f of files){
-            const target=join(dest,f);
-            mkdirSync(dirname(target),{recursive:true});
-            if(!/\.(html|txt|xml|js|md)$/.test(f)&&f!=='release.json'){copyFileSync(join(src,f),target);continue}
-            let s=read(src,f);
-            if(f==='submit/index.html')s=redirect;
-            else if(f==='sitemap.xml')s='<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+pages.map(p=>'  <url><loc>'+canonical(p)+'</loc></url>').join('\n')+'\n</urlset>\n';
-            else if(f==='release.json')s=JSON.stringify({...manifest,primaryUrl:base,submissionUrl:submit},null,2)+'\n';
-            else if(f==='llms.txt')s=urls(s).replace('198 unique datasets: 128 univariate and 70 multivariate','220 unique datasets: 140 univariate and 80 multivariate').replace('on all 128 Standard Univariate datasets','on Standard Univariate datasets').replace('GitHub Pages is a content mirror; canonical research page URLs point to the primary website above.','Research pages are hosted on GitHub Pages. Model submissions are handled at '+submit+'.');
-            else if(f==='README.md')s=urls(s).replace('sanitized, read-only static mirror','public research website');
-            else if(f.endsWith('.html'))s=html(s);
-            else if(f.endsWith('.txt'))s=flight(s);
-            else if(f.endsWith('.js')&&s.includes('label:"Submit",href:"/submit"')){
-              navCount++;
-              s=s.replaceAll('label:"Submit",href:"/submit"','label:"Submit",href:"'+submit+'"');
-            }
-            writeFileSync(target,s);
-          }
-          assert.equal(navCount,1,'Unexpected client-side menu structure. Review before publishing.');
-          for(const p of pages){
-            const file=index(p), h=read(dest,file);
-            assert(h.includes('<link rel="canonical" href="'+canonical(p)+'"'),p);
-            assert(h.includes('property="og:url" content="'+canonical(p)+'"'),p);
-            assert(!/name="(?:robots|googlebot)" content="[^"]*noindex/.test(h),p);
-            assert((h.match(/href="https:\/\/tsc-fm\.dmirlab\.com\/submit"/g)||[]).length>=2,p);
-            assert(!h.includes(prefix+'/submit/'),p);
-            assert(!/https:\/\/tsc-fm\.dmirlab\.com(?!\/submit)/.test(h),p);
-            for(const [,json] of h.matchAll(/<script[^>]*type="application\/ld\+json"[^>]*>(.*?)<\/script>/gs)) JSON.parse(json);
-            assert(stream(h)===read(dest,file.replace('.html','.txt')),p+': inconsistent Next.js payload');
-            for(const [,resource] of h.matchAll(/(?:href|src)="\/tsc-fm-benchmark-public\/([^"#?]*)/g)){
-              if(resource.startsWith('submit/'))throw Error('Local submit link');
-              assert(existsSync(join(dest,resource,resource.endsWith('/')?'index.html':'')),p+' -> '+resource);
-            }
-            for(const [,image] of h.matchAll(/(?:property="og:image"|name="twitter:image") content="([^"]+)"/g)){
-              assert(image.startsWith(base+'/social/') && existsSync(join(dest,image.slice(base.length))),image);
-            }
-          }
-          assert(read(dest,'robots.txt').includes(base+'/sitemap.xml'));
-          assert(!read(dest,'sitemap.xml').includes('/submit'));
-          assert(read(dest,'submissions/demo/index.html').includes('noindex'));
-          console.log('Verified '+pages.length+' public pages, canonical links, navigation, social cards, structured data, React payloads and submission routing.');
+          for(const file of ['.nojekyll','social','google97f75c01e0f4500a.html','tsc-fm-mark.svg','dmir-lab-icon.png'])cpSync(file,join(dest,file),{recursive:true});
+          const manifest=JSON.parse(readFileSync('release.json','utf8'));
+          writeFileSync(join(dest,'release.json'),JSON.stringify({...manifest,primaryUrl:base,submissionUrl:'https://tsc-fm.dmirlab.com/submit'},null,2));
+          writeFileSync(join(dest,'sitemap.xml'),'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+paths.filter(p=>p!='/submit').map(p=>'  <url><loc>'+base+p+(p==='/'?'':'/')+'</loc></url>').join('\n')+'\n</urlset>\n');
+          writeFileSync(join(dest,'llms.txt'),'# TSC-FM Benchmark\n\nSee '+base+'/llms.txt\n');
           NODE
       - uses: actions/upload-pages-artifact@v4
         with:
