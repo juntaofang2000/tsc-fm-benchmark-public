@@ -2,10 +2,10 @@
 
 This repository contains the sanitized, read-only static mirror of **TSC-FM Benchmark: Benchmarking Foundation Models for Time Series Classification**.
 
-- [Official time series classification benchmark](https://tsc-fm.dmirlab.com/)
-- [Time series classification leaderboard](https://tsc-fm.dmirlab.com/leaderboard)
-- [Foundation models evaluated for time series classification](https://tsc-fm.dmirlab.com/methods)
-- [Standard and few-shot evaluation protocol](https://tsc-fm.dmirlab.com/evaluation)
+- [Official time series classification benchmark](https://tsc-fm.github.io/)
+- [Time series classification leaderboard](https://tsc-fm.github.io/leaderboard/)
+- [Foundation models evaluated for time series classification](https://tsc-fm.github.io/methods/)
+- [Standard and few-shot evaluation protocol](https://tsc-fm.github.io/evaluation/)
 - Public content: aggregate benchmark composition, aggregate leaderboards, aggregate capability analysis, method summaries, and evaluation protocol
 - Excluded content: source code, raw results, dataset identities, suite identities, source mappings, and generation history
 
